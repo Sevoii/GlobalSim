@@ -29,6 +29,13 @@ PRESET_LINE = re.compile(
     r"\{type: EventType\.CM, name: '([^']+)', date: '(\d{4}-\d{2}-\d{2})', courseId: (\d+), "
     r"season: Season\.(\w+), ground: GroundCondition\.(\w+), weather: Weather\.(\w+), "
     r"time: Time\.(\w+)\},?")
+# Global Champions Meeting presets uma-tools doesn't have yet, in the parsed preset
+# shape (name, date, courseId, season, ground, weather, time) with the engine's
+# JP-derived condition names (ground 'Good' is Firm on Global). Entries whose name
+# uma-tools already provides are skipped, so remove them once upstream catches up.
+SUPPLEMENTAL_PRESETS = [
+    ('Pisces Cup 2', '2026-12-18', 10504, 'Spring', 'Good', 'Sunny', 'Midday'),  # Nakayama turf 2000m (right)
+]
 
 
 def fetch(url):
@@ -70,9 +77,22 @@ def engine_skill_ids():
     return sorted(int(k) for k in json.loads(ENGINE_SKILLS.read_text(encoding='utf-8')))
 
 
+def is_invented_inherited(skill_id):
+    """Whether an ID is an "(inherited)" entry uma-tools invents rather than a real skill.
+
+    uma-tools' make_global_skillnames.pl adds a '9' + rest "(inherited)" entry for every
+    ID starting with 1. That is right for 6-digit uniques (110681 -> 910681), but it also
+    hits 5-digit (10071 -> 90071), 7-digit (1000011 -> 9000011) and 9-digit evolved
+    (106802111 -> 906802111) skills, which have no inherited version: every real
+    inherited skill ID is exactly 6 digits (checked against the Global master.mdb).
+    """
+    text = str(skill_id)
+    return text[0] == '9' and len(text) != 6
+
+
 def entries(skills, umas):
     """Map enum name -> [(id, label)] for each generated enum."""
-    return {'Skill': [(int(k), v[0]) for k, v in skills.items()],
+    return {'Skill': [(int(k), v[0]) for k, v in skills.items() if not is_invented_inherited(k)],
             'Uma': [(int(k), v['name'][1]) for k, v in umas.items()]}
 
 
@@ -159,6 +179,8 @@ def global_presets(app):
             raise ValueError(f'Unrecognized Global preset line in umalator/app.tsx: {line}')
         name, date, course, *conditions = parsed.groups()
         presets.append((name, date, int(course), *conditions))
+    names = {p[0] for p in presets}
+    presets += [p for p in SUPPLEMENTAL_PRESETS if p[0] not in names]
     return sorted(presets, key=lambda p: p[1])
 
 
@@ -213,9 +235,12 @@ def main():
         'does not guarantee that a supplied simulation skill table supports a skill.\n'
         "`Skill.in_bundled_table` and the course table come from GlobalSim's "
         '`data/skill_data.json` and `data/course_data.json`; tracks without an upstream '
-        'name are named by ID.\n', encoding='utf-8')
+        'name are named by ID.\n'
+        '"(inherited)" skill IDs uma-tools invents for non-uniques (IDs starting with 9 '
+        'that are not 6 digits long) are dropped; Global presets uma-tools lacks come from the '
+        "generator's `SUPPLEMENTAL_PRESETS`.\n", encoding='utf-8')
     generate_js_catalog.write()
-    print(f'Generated {len(skills)} skills, {len(umas)} characters, '
+    print(f'Generated {len(entries(skills, umas)["Skill"])} skills, {len(umas)} characters, '
           f'{len(engine_courses())} courses, and {len(global_presets(app))} presets at {commit}')
 
 

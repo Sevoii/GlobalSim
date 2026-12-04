@@ -83,11 +83,11 @@ unique. On the enum, `Skill.X.inherited`, `.is_inherited`, and `.unique` convert
 between the two. `print(builder)` labels inherited skills even where the catalog
 gives both versions the same name (e.g. "Ad Astra").
 
-The bundled skill table only defines inherited versions of the older (5- and
-6-digit) uniques. Inherited versions of newer outfit uniques (9-digit IDs such as
-`Skill.ABOVE_THE_CLOUDLINE.inherited`, #901302211) have no definition in any table
-in this repository or in uma-tools, so `RaceBuilder.build()` rejects them unless
-you supply a `skill_data()` table that defines them.
+Only uniques with 6-digit IDs have inherited versions (also 6 digits, e.g. #110681 ->
+#910681); the catalog drops the "(inherited)" IDs uma-tools invents for
+other skills, such as 9-digit evolved skills (e.g. `Skill.ABOVE_THE_CLOUDLINE`,
+#101302211). The bundled skill table defines every inherited version in the catalog;
+a `skill_data()` table you supply may not, and `RaceBuilder.build()` then rejects it.
 
 ## RaceBuilder and Champions Meeting presets
 
@@ -132,8 +132,8 @@ Taurus Cup (2025-08-21)
 - **Skills must exist in the race's skill table.** The engine silently ignores a
   skill ID its table doesn't define (the race is identical to one without that
   skill), so `build()` raises and lists them instead. The enum covers the whole
-  uma-tools catalog, but the bundled `data/skill_data.json` lacks 338 of its skills
-  (mostly inherited variants of uniques, plus scenario/event skills). Check with
+  uma-tools catalog, but the bundled `data/skill_data.json` lacks 29 of its skills
+  (scenario and event skills). Check with
   `Skill.X.in_bundled_table`, supply another table with
   `.skill_data(json.load(open('data/v70-skill-data.json')))` (sent as `skillData`;
   checks then use that table), inspect `builder.unknown_skills()`, or opt out with

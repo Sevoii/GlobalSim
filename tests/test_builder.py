@@ -109,8 +109,8 @@ class InheritTests(unittest.TestCase):
             with self.subTest(given=given.name):
                 skills = builder().inherit(given).build().extra['skills']
                 self.assertEqual(skills, [{'skillId': '901051', 'level': 1, 'isUnique': False}])
-        self.assertEqual(builder().inherit(Skill.ABOVE_THE_CLOUDLINE).build().extra['skills'][0]['skillId'],
-                         '901302211')
+        self.assertEqual(builder().inherit(Skill.BRING_ON_THE_BANQUET_110681).build().extra['skills'][0]['skillId'],
+                         '910681')
 
     def test_rejects_non_uniques_and_non_members(self):
         for bad in (Skill.CORNER_ADEPT_CIRCLE, Skill.UNQUENCHED_THIRST):
@@ -134,10 +134,10 @@ class InheritTests(unittest.TestCase):
 
     def test_str_marks_inherited_skills(self):
         text = str(builder().skill(Skill.AD_ASTRA_101051, level=2, unique=True)
-                   .inherit(Skill.SHOOTING_STAR_100011).inherit(Skill.ABOVE_THE_CLOUDLINE))
-        self.assertIn('    Ad Astra                         #101051     Lv2  unique', text)
-        self.assertIn('    Shooting Star (inherited)        #900011     Lv1', text)
-        self.assertIn('    Above the Cloudline (inherited)  #901302211  Lv1', text)
+                   .inherit(Skill.SHOOTING_STAR_100011).inherit(Skill.BRING_ON_THE_BANQUET_110681))
+        self.assertIn('    Ad Astra                           #101051     Lv2  unique', text)
+        self.assertIn('    Shooting Star (inherited)          #900011     Lv1', text)
+        self.assertIn('    Bring on the Banquet! (inherited)  #910681     Lv1', text)
         self.assertNotIn('(inherited) (inherited)', text)
 
     def test_round_trips_through_json(self):

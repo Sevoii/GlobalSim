@@ -232,8 +232,8 @@ class SkillTableTests(unittest.TestCase):
             with PreparedRace(builder.build(allow_unknown_skills=True)) as race:
                 return race.run_wire(3)
         baseline = replay(race_with())
-        self.assertFalse(Skill.ABOVE_THE_CLOUDLINE_INHERITED.in_bundled_table)
-        self.assertEqual(replay(race_with(Skill.ABOVE_THE_CLOUDLINE_INHERITED)), baseline)
+        self.assertFalse(Skill.UNQUENCHED_THIRST.in_bundled_table)
+        self.assertEqual(replay(race_with(Skill.UNQUENCHED_THIRST)), baseline)
         self.assertNotEqual(replay(race_with(Skill.CORNER_ADEPT_CIRCLE)), baseline)
 
     def test_inherited_skill_in_table_takes_effect_and_differs_from_unique(self):
@@ -248,21 +248,25 @@ class SkillTableTests(unittest.TestCase):
         self.assertNotEqual(replay(inherited), replay(unique))
 
     def test_missing_inherited_skill_error_explains_why(self):
-        builder = RaceBuilder.from_course(10606).seed(1).runner(uma().inherit(Skill.ABOVE_THE_CLOUDLINE))
-        with self.assertRaisesRegex(ValueError, 'Above the Cloudline \(inherited\) #901302211.*'
+        # Every inherited unique in the catalog is in the bundled table, so use a supplied
+        # table that lacks one (v70 has no Ad Astra (inherited)).
+        self.assertNotIn('901051', V70_SKILLS)
+        builder = (RaceBuilder.from_course(10606).seed(1).skill_data(V70_SKILLS)
+                   .runner(uma().inherit(Skill.AD_ASTRA_101051)))
+        with self.assertRaisesRegex(ValueError, 'Ad Astra \(inherited\) #901051.*'
                                                 'Inherited versions of newer uniques'):
             builder.build()
 
     def test_bundled_table_rejects_unknown_skills(self):
-        builder = race_with(Skill.CORNER_ADEPT_CIRCLE, Skill.ABOVE_THE_CLOUDLINE_INHERITED)
-        self.assertEqual(builder.unknown_skills(), [(0, '901302211')])
+        builder = race_with(Skill.CORNER_ADEPT_CIRCLE, Skill.UNQUENCHED_THIRST)
+        self.assertEqual(builder.unknown_skills(), [(0, '300011')])
         with self.assertRaisesRegex(ValueError, r'1 skill\(s\) are not in the bundled skill table.*'
                                                 r'runner 0 \(Special Week \(Late Surger\)\): '
-                                                r'Above the Cloudline \(inherited\) #901302211'):
+                                                r'Unquenched Thirst #300011'):
             builder.build()
         wire = builder.build(allow_unknown_skills=True).to_dict()
         self.assertNotIn('skillData', wire)
-        self.assertEqual([s['skillId'] for s in wire['horses'][0]['skills']], ['200332', '901302211'])
+        self.assertEqual([s['skillId'] for s in wire['horses'][0]['skills']], ['200332', '300011'])
 
     def test_every_bundled_enum_skill_is_accepted(self):
         runner = uma()

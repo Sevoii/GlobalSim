@@ -127,11 +127,11 @@ describe('RaceBuilder', () => {
     const builder = RaceBuilder.fromCourse(10606).seed(1)
       .runner(new UmaBuilder(Uma.OGURI_CAP).stats({ speed: 1, stamina: 1, power: 1, guts: 1, wisdom: 1 })
         .strategy(Strategy.FRONT_RUNNER).aptitudes({ distance: 'A', surface: 'A', strategy: 'A' })
-        .skill(inheritedSkill(Skill.ABOVE_THE_CLOUDLINE)));
-    assert.deepEqual(builder.unknownSkills(), [[0, '901302211']]);
-    assert.throws(() => builder.build(), /Above the Cloudline \(inherited\) #901302211.*allowUnknownSkills/);
+        .skill(Skill.UNQUENCHED_THIRST));
+    assert.deepEqual(builder.unknownSkills(), [[0, '300011']]);
+    assert.throws(() => builder.build(), /Unquenched Thirst #300011.*allowUnknownSkills/);
     assert.equal(builder.build({ allowUnknownSkills: true }).horses.length, 1);
-    assert.deepEqual(builder.skillData({ 901302211: {} }).unknownSkills(), []);
+    assert.deepEqual(builder.skillData({ 300011: {} }).unknownSkills(), []);
   });
 
   it('requires a seed, runners and valid conditions', () => {

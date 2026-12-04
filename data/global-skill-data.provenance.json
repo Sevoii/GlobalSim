@@ -1,0 +1,22 @@
+{
+  "generator": "tools/generate_skill_table.py",
+  "generatorVersion": 1,
+  "source": "Global client master.mdb (skill_data, skill_level_value)",
+  "skillCount": 1007,
+  "skillCountByRarity": {
+    "1": 471,
+    "2": 162,
+    "3": 18,
+    "4": 18,
+    "5": 102,
+    "6": 236
+  },
+  "raceInactive": [
+    "1000011",
+    "1000012",
+    "1000013"
+  ],
+  "sourceRowsSha256": "4418ca4d8db9007d30779f265bd80437fb3c84bb80060b6f2c0770fda720c327",
+  "masterMdbSha256": "1ebfbaf32f4886ef4beb4b6b52527e43ff8db70f21bbddefc9f1c0c33e98f3a6",
+  "outputSha256": "e0472f3cf68ac6d52d8fb410e182878d6e5a815d293533127276d95d50dfba9b"
+}
