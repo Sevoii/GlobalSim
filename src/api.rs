@@ -92,6 +92,22 @@ impl PreparedRace {
             gate_perm, signature: input.get("dataSignature").cloned(), roster: None })
     }
 
+    /// Whether the runner at `request_index` (request order) can build
+    /// `skill_id`. A race silently drops a skill it cannot build, so callers
+    /// that rely on one firing check it here first.
+    pub(crate) fn check_skill(&mut self, request_index: usize, skill_id: &str) -> Result<(), String> {
+        let index = match &self.gate_perm {
+            Some(perm) => perm.iter().position(|&request| request == request_index),
+            None => Some(request_index),
+        }.filter(|&i| i < self.spec.horses.len()).ok_or("horseIndex is outside the horse array")?;
+        let (spec, roster) = (&self.spec, &mut self.roster);
+        race_solver_builder::with_skills(self.skills.clone(), || {
+            let mut builder = new_builder(conditions(), spec.seed, index, spec, &spec.horses[index], false, roster)?;
+            builder.add_skill(skill_id, 1);
+            builder.validate_skills()
+        })
+    }
+
     /// Run one independent seed with every mutable solver, RNG, timer and
     /// activation observer rebuilt. The result owns its complete selected replay.
     pub fn run(&mut self, seed: i64) -> Result<Simulation, String> {

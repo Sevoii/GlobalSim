@@ -11,6 +11,7 @@ for execution order, [mathematics](MATHEMATICS.md) for equations and
 | [main.rs](../src/main.rs) | Command-line entry point and process exit handling. |
 | [lib.rs](../src/lib.rs) | Request parsing, shared data, field construction, output metadata and worker execution. |
 | [api.rs](../src/api.rs) | PreparedRace setup and fresh per-seed state; owned Simulation results. |
+| [proc_estimate.rs](../src/proc_estimate.rs) | Skill/condition proc estimates over many seeds with observe-only probe skills. |
 | [ffi.rs](../src/ffi.rs) | Thread-confined C handles, packet buffers, ownership and recoverable errors. |
 | [seed_sampling.rs](../src/seed_sampling.rs) | Validated seed batches, prepared setup reuse, persistent threads and ordered replies. |
 | [geometry_registry.rs](../src/geometry_registry.rs) | Registration and lookup of separately supplied course geometry. |

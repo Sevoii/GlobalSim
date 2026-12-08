@@ -171,18 +171,19 @@ pub(super) struct TickBuffers {
     overlaps: Vec<Row>,
     flags: Vec<bool>,
     overlap_order: Vec<usize>,
-    by_position: Vec<usize>,
-    slot: Vec<usize>,
     before_order: Vec<usize>,
     before_slot: Vec<usize>,
+    after_order: Vec<usize>,
+    after_slot: Vec<usize>,
     passing: PassingSnapshot,
+    crowd: retail_lane::CrowdNeighborhood,
 }
 
 impl RaceField {
     pub(super) fn step_all_retail(&self, dt: f32, indices: &[usize]) {
         let mut buffers = self.retail_tick.borrow_mut();
-        let TickBuffers { before: rows, roster, advanced, overlaps, flags, overlap_order, by_position, slot,
-            before_order, before_slot, passing } = &mut *buffers;
+        let TickBuffers { before: rows, roster, advanced, overlaps, flags, overlap_order,
+            before_order, before_slot, after_order, after_slot, passing, crowd } = &mut *buffers;
         rows.clear();
         roster.clear();
         for cell in &self.solvers {
@@ -204,6 +205,8 @@ impl RaceField {
         // Lane caches scan only nearby runners when positions can be ordered.
         let before_sorted = rows.iter().all(|row| row.0.is_finite());
         if before_sorted { resort_by_position(before_order, before_slot, rows); }
+        let cache_crowd = before_sorted && (32..=128).contains(&self.n);
+        if cache_crowd { crowd.capture(roster); }
         let any_straight = rows.iter().any(|row| row.2);
         for &i in indices {
             let mut s = self.solvers[i].borrow_mut();
@@ -213,7 +216,14 @@ impl RaceField {
             if let Some(geometry) = &r.config.geometry {
                 r.lane_max = geometry.lane_max_at(position);
             }
-            let context = s.retail_lane_context();
+            let r = s.retail.as_ref().unwrap();
+            let context = retail_lane::CollectContext {
+                owner: roster[i].point,
+                phase: s.phase,
+                max_lane: r.lane_max,
+                vision: s.visible_distance() as f32,
+                empty_in_move: r.config.empty_in_move,
+            };
             let r = s.retail.as_mut().unwrap();
             r.lane.collect_roster(&context, roster, i, r.config.lane,
                 before_sorted.then_some((&before_order[..], &before_slot[..])));
@@ -233,19 +243,27 @@ impl RaceField {
         self.flush_skill_effects();
         // Skills have now finished their whole-field pass. Keep live rows
         // current in movement order: later runners must see earlier moves.
-        rows.clear();
-        for (row, cell) in roster.iter_mut().zip(&self.solvers) {
+        let mut positions_unchanged = before_sorted;
+        for ((row, blocking_row), cell) in roster.iter_mut().zip(rows.iter_mut()).zip(&self.solvers) {
             let s = cell.borrow();
             *row = s.retail_live_horse();
-            rows.push((s.pos as f32, s.lane as f32, s.pos >= s.course.distance));
+            positions_unchanged &= blocking_row.0 == row.point.position;
+            *blocking_row = (row.point.position, row.point.lane, s.pos >= s.course.distance);
         }
-        // Positions are finite during a race; otherwise keep the indexed scan.
-        let sorted = rows.iter().all(|row| row.0.is_finite());
-        if sorted { resort_by_position(by_position, slot, rows); }
+        // Skills normally leave positions intact. Reuse the ordering when
+        // they do, while keeping both snapshots if a callback moves a runner.
+        let blocking_order = if positions_unchanged {
+            Some((&before_order[..], &before_slot[..]))
+        } else if rows.iter().all(|row| row.0.is_finite()) {
+            resort_by_position(after_order, after_slot, rows);
+            Some((&after_order[..], &after_slot[..]))
+        } else {
+            None
+        };
         for &i in indices {
             let block = self.retail_block.unwrap();
-            let (front, side) = if sorted {
-                blocking_sample_sorted(i, rows, by_position, slot, block)
+            let (front, side) = if let Some((order, slot)) = blocking_order {
+                blocking_sample_sorted(i, rows, order, slot, block)
             } else {
                 blocking_sample(i, rows, block)
             };
@@ -267,7 +285,9 @@ impl RaceField {
             let (elapsed, dirty) = {
                 let mut s = self.solvers[i].borrow_mut();
                 let elapsed = s.step_forward_retail_with_roster(dt, Some(self), Some(roster),
-                    before_sorted.then_some((&before_order[..], &before_slot[..])));
+                    before_sorted.then_some(retail_lane::CrowdOrder {
+                        order: before_order, slot: before_slot, cache: cache_crowd.then_some(&mut *crowd),
+                    }));
                 roster[i] = s.retail_live_horse();
                 if indexed_passing { passing.update(i, &s.retail.as_ref().unwrap().lane.targets); }
                 (elapsed, s.retail.as_ref().unwrap().live_roster_dirty)
@@ -299,23 +319,12 @@ impl RaceField {
         }
         let rows = overlaps;
         rows.clear();
-        rows.extend(self
-            .solvers
-            .iter()
-            .map(|s| {
-                let s = s.borrow();
-                Row {
-                    position: s.pos as f32,
-                    lane: s.lane as f32,
-                }
-            })
-            );
         flags.clear();
-        flags.extend(self
-            .solvers
-            .iter()
-            .map(|s| s.borrow().retail.as_ref().unwrap().lane.force_check)
-            );
+        for cell in &self.solvers {
+            let s = cell.borrow();
+            rows.push(Row { position: s.pos as f32, lane: s.lane as f32 });
+            flags.push(s.retail.as_ref().unwrap().lane.force_check);
+        }
         retail_lane::resolve_overlaps_with_order(rows, flags, overlap_order);
         for (i, row) in rows.iter().enumerate() {
             let mut s = self.solvers[i].borrow_mut();

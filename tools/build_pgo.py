@@ -4,8 +4,8 @@ Profile training records executed code paths; it does not fit race outcomes or
 change the race mechanics. Choose inputs representative of the intended workload,
 including its runner counts and replay settings. Requests are sent unchanged.
 
-Requires Cargo, rustc and the matching llvm-tools-preview component. Artifacts,
-profiles and logs remain in a fresh ignored target/pgo-* directory on every run.
+Requires Cargo, rustc and a compatible llvm-profdata executable. Artifacts,
+profiles and logs remain in a fresh target/pgo-* directory unless --work-dir is set.
 The default build targets the compiler's host; --native additionally specializes
 it for this machine's CPU and may make it unsuitable for other machines.
 
@@ -119,6 +119,10 @@ def main():
                         help="Optionally copy the optimized executable to this path")
     parser.add_argument("--native", action="store_true",
                         help="Opt in to target-cpu=native for this machine")
+    parser.add_argument("--profdata", type=Path,
+                        help="Use an llvm-profdata executable compatible with the Rust compiler")
+    parser.add_argument("--work-dir", type=Path,
+                        help="Create this directory for intermediate profiles and build artifacts")
     parser.add_argument("--features", default="",
                         help="Cargo features, e.g. fast-alloc")
     parser.add_argument("--train-binary", action="store_true",
@@ -144,11 +148,14 @@ def main():
     if not host:
         raise RuntimeError("rustc -vV did not report a host target")
     suffix = ".exe" if "-windows-" in host else ""
-    sysroot = Path(subprocess.check_output([rustc, "--print", "sysroot"],
-                                         cwd=ROOT, text=True).strip())
-    profdata = sysroot / "lib" / "rustlib" / host / "bin" / ("llvm-profdata" + suffix)
+    if args.profdata:
+        profdata = args.profdata.resolve()
+    else:
+        sysroot = Path(subprocess.check_output([rustc, "--print", "sysroot"],
+                                              cwd=ROOT, text=True).strip())
+        profdata = sysroot / "lib" / "rustlib" / host / "bin" / ("llvm-profdata" + suffix)
     if not profdata.is_file():
-        raise RuntimeError(f"Missing {profdata}; install it with: rustup component add llvm-tools-preview")
+        raise RuntimeError(f"Missing {profdata}; install llvm-tools-preview or supply --profdata")
 
     environment = os.environ.copy()
     # Cargo gives encoded flags precedence over whitespace-separated RUSTFLAGS.
@@ -162,7 +169,11 @@ def main():
 
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="pgo-", dir=target)).resolve()
+    if args.work_dir:
+        work = args.work_dir.resolve()
+        work.mkdir(parents=True)
+    else:
+        work = Path(tempfile.mkdtemp(prefix="pgo-", dir=target)).resolve()
     raw = work / "raw"
     raw.mkdir()
     environment["CARGO_TARGET_DIR"] = str(work / "build")
@@ -229,6 +240,7 @@ def main():
         benchmark_destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(engine.parent / "examples" / ("benchmark_prepared" + suffix), benchmark_destination)
     report = {"host": host, "native": args.native, "rustc": version,
+              "profdata": str(profdata),
               "features": args.features, "trained_binary": args.train_binary,
               "trained_native": args.train_native,
               "replay_worker": training_environment.get("GLOBALSIM_REPLAY_WORKER", "0"),

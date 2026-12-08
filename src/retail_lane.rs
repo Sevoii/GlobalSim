@@ -18,6 +18,59 @@ pub struct Horse {
     pub target: f32,
 }
 
+const CROWD_LANE_GAP: f32 = 0.1111111119389534_f32;
+
+/// Geometry shared by passing searches during an ordered movement pass. The
+/// cached point tests are independent of the runner doing the search. Live
+/// lane tests and the excluded runner still vary from search to search.
+#[derive(Default)]
+pub(crate) struct CrowdNeighborhood {
+    points: Vec<Row>,
+    edges: Vec<[u128; 2]>,
+    built: u128,
+}
+
+impl CrowdNeighborhood {
+    pub fn capture(&mut self, roster: &[Horse]) {
+        self.points.clear();
+        self.points.extend(roster.iter().map(|horse| horse.point));
+        self.edges.resize(roster.len(), [0; 2]);
+        self.built = 0;
+    }
+
+    fn candidates(&mut self, edge: usize, order: &[usize], slot: &[usize]) -> [u128; 2] {
+        let bit = 1_u128 << edge;
+        if self.built & bit == 0 {
+            let origin = self.points[edge];
+            let mut candidates = [0; 2];
+            let mut visit = |peer: usize| {
+                let gap = self.points[peer].lane - origin.lane;
+                if gap.abs() < CROWD_LANE_GAP && gap != 0. {
+                    candidates[usize::from(gap > 0.)] |= 1_u128 << peer;
+                }
+            };
+            let at = slot[edge];
+            for &peer in &order[at + 1..] {
+                if self.points[peer].position - origin.position > 3. { break; }
+                visit(peer);
+            }
+            for &peer in order[..at].iter().rev() {
+                if self.points[peer].position - origin.position < 0. { break; }
+                visit(peer);
+            }
+            self.edges[edge] = candidates;
+            self.built |= bit;
+        }
+        self.edges[edge]
+    }
+}
+
+pub(crate) struct CrowdOrder<'a> {
+    pub order: &'a [usize],
+    pub slot: &'a [usize],
+    pub cache: Option<&'a mut CrowdNeighborhood>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TargetParameters {
     pub block: BlockParameters,
@@ -81,6 +134,14 @@ pub struct TargetContext {
     pub pace_down: bool,
 }
 
+pub(crate) struct CollectContext {
+    pub owner: Row,
+    pub phase: i32,
+    pub max_lane: f32,
+    pub vision: f32,
+    pub empty_in_move: bool,
+}
+
 /// Roster indices must remain stable for the lifetime of this state, even
 /// after peers finish. `collect` runs before any runner moves; subsequent
 /// calls deliberately also accept the separately sampled live peer values.
@@ -106,13 +167,19 @@ impl TargetState {
         self.cached.clear();
         self.cached.extend_from_slice(others);
         self.sorted_owner = None;
-        self.collect_cached(c, p);
+        self.collect_cached(&CollectContext {
+            owner: c.owner.point,
+            phase: c.phase,
+            max_lane: c.max_lane,
+            vision: c.vision,
+            empty_in_move: c.empty_in_move,
+        }, p);
     }
 
     /// `sorted` optionally gives the roster ordered by position, with each
     /// runner's place in that order, for a scan limited to nearby runners.
     pub(crate) fn collect_roster(
-        &mut self, c: &TargetContext, roster: &[Horse], owner: usize, p: TargetParameters,
+        &mut self, c: &CollectContext, roster: &[Horse], owner: usize, p: TargetParameters,
         sorted: Option<(&[usize], &[usize])>,
     ) {
         self.cached.clear();
@@ -121,7 +188,7 @@ impl TargetState {
         self.sorted_owner = None;
         match sorted {
             Some((order, slot)) if roster.len() <= 128
-                && roster[owner].point.position.to_bits() == c.owner.point.position.to_bits() => {
+                && roster[owner].point.position.to_bits() == c.owner.position.to_bits() => {
                 self.collect_nearby(c, p, roster, owner, order, slot);
                 self.sorted_owner = Some(owner);
             }
@@ -141,9 +208,9 @@ impl TargetState {
     /// monotonic, so each direction stops at the first runner beyond every
     /// query's reach. Ties and overwrites keep the indexed scan's choices:
     /// the lowest-index nearest front runner and the last inner blocker.
-    fn collect_nearby(&mut self, c: &TargetContext, p: TargetParameters, roster: &[Horse],
+    fn collect_nearby(&mut self, c: &CollectContext, p: TargetParameters, roster: &[Horse],
         owner_index: usize, order: &[usize], slot: &[usize]) {
-        let owner = c.owner.point;
+        let owner = c.owner;
         let mut side = SideRoom {
             can_in: owner.lane > 0.0001,
             can_out: owner.lane < c.max_lane,
@@ -210,8 +277,8 @@ impl TargetState {
             && owner.lane >= p.force_in_threshold && inner_nearby;
     }
 
-    fn collect_cached(&mut self, c: &TargetContext, p: TargetParameters) {
-        let owner = c.owner.point;
+    fn collect_cached(&mut self, c: &CollectContext, p: TargetParameters) {
+        let owner = c.owner;
         let mut side = SideRoom {
             can_in: owner.lane > 0.0001,
             can_out: owner.lane < c.max_lane,
@@ -349,7 +416,7 @@ impl TargetState {
         live: &[Horse],
         p: TargetParameters,
         rng: &mut impl RandomSource,
-        sorted: Option<(&[usize], &[usize])>,
+        sorted: Option<CrowdOrder<'_>>,
     ) -> f32 {
         let side = self
             .side
@@ -396,7 +463,7 @@ impl TargetState {
                 targets: &self.targets,
                 side,
             }
-            .target_sorted(sorted.zip(self.sorted_owner).map(|((order, slot), owner)| (order, slot, owner)));
+            .target_sorted(sorted.zip(self.sorted_owner));
             let extra = self.extra_outward.or_else(|| {
                 if c.fixed_goal != 0. {
                     Some(c.fixed_goal)
@@ -488,14 +555,18 @@ pub fn is_visible(gap: f32, lane_gap: f32, vision: f32) -> bool {
     // Store the distance ratio, then keep the width expression wide until
     // its final float32 store. Intermediate float rounding can admit a
     // runner just outside the cone and close an otherwise clear corridor.
-    // The width grows with the ratio, which is at most one here. Rows wider
-    // than the full-distance width cannot qualify; skip their division.
+    // The width grows with the ratio. A lane gap inside the narrowest cone
+    // is always visible at a finite eligible distance. Outside the widest
+    // cone, it can never qualify.
+    let lane_gap = lane_gap.abs();
+    let narrowest = (0.1111111119389534_f32 as f64 * 0.5) as f32;
+    if lane_gap <= narrowest && gap.is_finite() { return true; }
     let widest = ((1_f64 * 0.6388888955116272_f32 as f64 + 0.1111111119389534_f32 as f64) * 0.5) as f32;
-    if lane_gap.abs() > widest { return false; }
+    if lane_gap > widest { return false; }
     let ratio = gap / vision;
     let width = ((ratio as f64 * 0.6388888955116272_f32 as f64
         + 0.1111111119389534_f32 as f64) * 0.5) as f32;
-    lane_gap.abs() <= width
+    lane_gap <= width
 }
 
 pub fn front_index(owner: Row, rows: &[Row], p: BlockParameters) -> Option<usize> {
@@ -740,7 +811,7 @@ impl<T: PointRow> PassingSearch<'_, T> {
     /// `sorted` gives the cached rows' roster sorted by position, each roster
     /// index's place in that order, and the owner's roster index. Crowd
     /// steps then visit only rows up to 3 m ahead, keeping the same choice.
-    fn target_sorted(&self, sorted: Option<(&[usize], &[usize], usize)>) -> f32 {
+    fn target_sorted(&self, sorted: Option<(CrowdOrder<'_>, usize)>) -> f32 {
         #[cfg(test)] if sorted.is_some() {
             let indexed = self.target_sorted_unchecked(None);
             assert_eq!(self.target_sorted_unchecked(sorted).to_bits(), indexed.to_bits());
@@ -749,12 +820,11 @@ impl<T: PointRow> PassingSearch<'_, T> {
         self.target_sorted_unchecked(sorted)
     }
 
-    fn target_sorted_unchecked(&self, sorted: Option<(&[usize], &[usize], usize)>) -> f32 {
+    fn target_sorted_unchecked(&self, mut sorted: Option<(CrowdOrder<'_>, usize)>) -> f32 {
         let lane = self.owner.lane;
         const EDGE: f32 = 0.055555559694767_f32;
         const STRAIGHT: f32 = 0.0555555559694767_f32;
         const CORRIDOR: f32 = 0.04444444924592972_f32;
-        const CROWD: f32 = 0.1111111119389534_f32;
         assert_eq!(
             self.live.len(),
             self.cached.len(),
@@ -815,23 +885,18 @@ impl<T: PointRow> PassingSearch<'_, T> {
             }
         };
         for &index in self.targets {
-            for direction in [-1., 1.] {
+            for (side, direction) in [-1., 1.].into_iter().enumerate() {
                 let mut edge = index;
                 loop {
                     let live = self.live[edge].point();
                     let cached = self.cached[edge].point();
                     let mut next: Option<usize> = None;
-                    let mut check = |j: usize, position_gap: f32| {
-                        let row = self.cached[j].point();
-                        let lane_gap = direction * (row.lane - cached.lane);
-                        if (0. ..=3.).contains(&position_gap)
-                            && lane_gap > 0.
-                            && lane_gap < CROWD
-                            && direction * (self.live[j].point().lane - live.lane) > 0.
-                        {
+                    let mut check_live = |j: usize| {
+                        let peer_lane = self.live[j].point().lane;
+                        if direction * (peer_lane - live.lane) > 0. {
                             // Python max retains the first entry on equal
                             // live lane; do not let a sort choose the last.
-                            let lane = direction * self.live[j].point().lane;
+                            let lane = direction * peer_lane;
                             if next.map_or(true, |k| {
                                 let best = direction * self.live[k].point().lane;
                                 lane > best || (lane == best && j < k)
@@ -840,21 +905,36 @@ impl<T: PointRow> PassingSearch<'_, T> {
                             }
                         }
                     };
-                    match sorted {
+                    let mut check = |j: usize, position_gap: f32| {
+                        let lane_gap = direction * (self.cached[j].point().lane - cached.lane);
+                        if (0. ..=3.).contains(&position_gap) && lane_gap > 0. && lane_gap < CROWD_LANE_GAP {
+                            check_live(j);
+                        }
+                    };
+                    match &mut sorted {
+                        Some((CrowdOrder { order, slot, cache: Some(cache) }, owner)) => {
+                            let absolute_edge = edge + usize::from(edge >= *owner);
+                            let mut candidates = cache.candidates(absolute_edge, order, slot)[side] & !(1_u128 << *owner);
+                            while candidates != 0 {
+                                let peer = candidates.trailing_zeros() as usize;
+                                check_live(peer - usize::from(peer > *owner));
+                                candidates &= candidates - 1;
+                            }
+                        }
                         // Float subtraction is monotonic: later rows only
                         // grow the gap; earlier rows can only tie at zero.
-                        Some((order, slot, owner)) => {
-                            let at = slot[edge + usize::from(edge >= owner)];
+                        Some((CrowdOrder { order, slot, .. }, owner)) => {
+                            let at = slot[edge + usize::from(edge >= *owner)];
                             for &f in &order[at + 1..] {
-                                if f == owner { continue; }
-                                let j = f - usize::from(f > owner);
+                                if f == *owner { continue; }
+                                let j = f - usize::from(f > *owner);
                                 let gap = self.cached[j].point().position - cached.position;
                                 if gap > 3. { break; }
                                 check(j, gap);
                             }
                             for &f in order[..at].iter().rev() {
-                                if f == owner { continue; }
-                                let j = f - usize::from(f > owner);
+                                if f == *owner { continue; }
+                                let j = f - usize::from(f > *owner);
                                 let gap = self.cached[j].point().position - cached.position;
                                 if gap < 0. { break; }
                                 check(j, gap);
@@ -914,9 +994,13 @@ pub fn resolve_overlaps_with_order(rows: &mut [Row], force_checks: &mut [bool], 
     assert_eq!(rows.len(), force_checks.len());
     order.clear();
     order.extend(0..rows.len());
-    comparison_sort(order, |&a, &b| {
-        (rows[a].lane as i32).cmp(&(rows[b].lane as i32))
-    });
+    // The framework uses a stable insertion pass through sixteen entries.
+    // On wider rosters its partitioning still permutes ties.
+    if rows.len() > 16 || !rows.is_sorted_by_key(|row| row.lane as i32) {
+        comparison_sort(order, |&a, &b| {
+            (rows[a].lane as i32).cmp(&(rows[b].lane as i32))
+        });
+    }
     if let Some(&first) = order.first() {
         force_checks[first] = false;
     }
@@ -936,6 +1020,37 @@ pub fn resolve_overlaps_with_order(rows: &mut [Row], force_checks: &mut [bool], 
 mod tests {
     use super::*;
     use crate::json::Value;
+
+    #[test]
+    fn shared_crowd_candidates_keep_position_and_lane_boundaries() {
+        let roster = [
+            (9.99, 0.05),
+            (10., -0.05),
+            (10., 0.),
+            (10., f32::NAN),
+            (13., 0.05),
+            (13., CROWD_LANE_GAP),
+            (13.01, 0.05),
+        ].map(|(position, lane)| Horse { point: Row { position, lane }, speed: 0., target: 0. });
+        let order = [0, 1, 2, 3, 4, 5, 6];
+        let mut crowd = CrowdNeighborhood::default();
+        crowd.capture(&roster);
+        assert_eq!(crowd.candidates(2, &order, &order), [1 << 1, 1 << 4]);
+        assert_eq!(crowd.candidates(2, &order, &order), [1 << 1, 1 << 4]);
+        crowd.capture(&roster[..4]);
+        assert_eq!(crowd.candidates(2, &order[..4], &order[..4]), [1 << 1, 0]);
+    }
+
+    #[test]
+    fn inner_visibility_cone_keeps_float_boundaries() {
+        let narrowest = 0.1111111119389534_f32 * 0.5;
+        let next = f32::from_bits(narrowest.to_bits() + 1);
+        assert!(is_visible(0., -narrowest, 20.));
+        assert!(!is_visible(0., next, 20.));
+        assert!(is_visible(1., next, 20.));
+        assert!(is_visible(1., narrowest, f32::INFINITY));
+        assert!(!is_visible(f32::INFINITY, narrowest, f32::INFINITY));
+    }
 
     #[test]
     fn passing_corridor_includes_rounded_lower_edge_and_excludes_next_float() {

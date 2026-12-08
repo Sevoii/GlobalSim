@@ -55,6 +55,10 @@ pub struct SkillDef {
     pub priority: i32,
     pub wisdom_check: bool,
     pub has_green_tag: bool,
+    /// Proc-estimate probe (`observeOnly`): its activations are recorded but
+    /// hidden from activation counts, additional activations and the field's
+    /// advantage-skill observers. Never set by real skill data.
+    pub observe_only: bool,
     pub alternatives: Vec<SkillAlternative>,
 }
 
@@ -338,7 +342,7 @@ fn is_target(self_persp: Perspective, target_type: i32) -> bool {
     target_type == SKILL_TARGET_ALL || self_persp == Perspective::Any || ((self_persp == Perspective::Self_) == (target_type == SKILL_TARGET_SELF))
 }
 
-fn valid_skill_type(t: i32) -> Option<SkillType> {
+pub(crate) fn valid_skill_type(t: i32) -> Option<SkillType> {
     match t {
         0 => Some(SkillType::Noop),
         1 => Some(SkillType::SpeedUp),
@@ -625,6 +629,28 @@ fn build_skill_data(
     Ok(triggers)
 }
 
+/// Effect value usage 2: the value grows by 1% of its base for each skill the
+/// runner has learned, counting at most 20 skills (+20%).
+pub(crate) const VALUE_USAGE_LEARNED_SKILLS: i32 = 2;
+const LEARNED_SKILLS_CAP: usize = 20;
+
+pub(crate) fn learned_skill_coefficient(learned: usize) -> f64 {
+    1.0 + 0.01 * learned.min(LEARNED_SKILLS_CAP) as f64
+}
+
+/// Distinct skills the runner has, the scaling skill included. Proc-estimate
+/// probes (`observe_only`) are not learned skills.
+fn learned_skill_count(skills: &[(String, Perspective, i32)]) -> usize {
+    let table = skills_table();
+    let mut ids: Vec<&str> = skills.iter()
+        .filter(|(id, perspective, _)| *perspective == Perspective::Self_
+            && !table.get(id).is_some_and(|definition| definition.observe_only))
+        .map(|(id, _, _)| id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.len()
+}
+
 // ---------------------------------------------------------------------------
 // Builder
 
@@ -908,11 +934,15 @@ impl RaceSolverBuilder {
         // Usage 13 uses displayed raw stats, not adjusted stats or green buffs.
         let raw_max = [horse_desc.speed, horse_desc.stamina, horse_desc.power, horse_desc.guts, horse_desc.wisdom]
             .into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let learned = learned_skill_count(&self.skills);
         let coef = if raw_max < 600.0 { 0.800000011920929 } else if raw_max < 800.0 { 0.8999999761581421 }
             else if raw_max < 1000.0 { 1.0 } else if raw_max < 1100.0 { 1.100000023841858 } else { 1.2000000476837158 };
         for sd in &mut skilldata {
             for effect in &mut sd.effects {
                 if effect.value_usage == 13 { effect.modifier *= coef; }
+                else if effect.value_usage == VALUE_USAGE_LEARNED_SKILLS {
+                    effect.modifier *= learned_skill_coefficient(learned);
+                }
                 else if matches!(effect.value_usage, 3..=7 | 10 | 12) {
                     let (value, bounds): (f64, [f64; 4]) = match effect.value_usage {
                         3..=7 => (self.race_context.team_stats.unwrap_or([horse.speed, horse.stamina, horse.power, horse.guts, horse.wisdom])[(effect.value_usage-3) as usize], [1200.0,1800.0,2600.0,3600.0]),
@@ -931,7 +961,7 @@ impl RaceSolverBuilder {
         if self.retail_initialization.as_ref().is_some_and(|row|row.runtime_phase) {
             for sd in &mut skilldata {
                 for effect in &mut sd.effects {
-                    if matches!(effect.value_usage, 3..=7 | 10 | 12 | 13) {
+                    if matches!(effect.value_usage, 2..=7 | 10 | 12 | 13) {
                         effect.modifier = effect.modifier as f32 as f64;
                     }
                 }
@@ -1051,12 +1081,17 @@ impl RaceSolverBuilder {
         skills.sort_by_cached_key(|skill| (
             table.get(&skill.skill_id).is_some_and(|def| def.priority == 1),
             std::cmp::Reverse(first_index[&skill.skill_id])));
+        let mut observe_only: Vec<String> = skills.iter()
+            .filter(|skill| table.get(&skill.skill_id).is_some_and(|def| def.observe_only))
+            .map(|skill| skill.skill_id.clone()).collect();
+        observe_only.sort_unstable();
+        observe_only.dedup();
         drop(table);
         let mut solver_rng = solver_rng;
         let hp = HpPolicy::Game(GameHpState::new(course, ground as i32, Rule30CARng::new(solver_rng.int32(), 0)));
         let mut solver = RaceSolver::new(horse, course, solver_rng, skills, hp, None,
             self.on_skill_activate.take(), self.on_skill_deactivate.take(), self.gate_index,
-            self.retail_initialization.as_ref().is_some_and(|row| row.runtime_phase));
+            self.retail_initialization.as_ref().is_some_and(|row| row.runtime_phase), observe_only);
         solver.race_context = self.race_context.clone();
         Ok(vec![solver])
     }

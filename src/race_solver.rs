@@ -553,6 +553,9 @@ pub struct RaceSolver {
     /// in this tick, in activation order.
     pub activated_ids_previous_tick: Vec<i64>,
     pub activated_ids_this_tick: Vec<i64>,
+    /// Proc-estimate probe skills (`SkillDef::observe_only`) of this runner.
+    /// Their activations are recorded, but nothing else in the race sees them.
+    pub observe_only_skills: Vec<String>,
     /// v74: highest skill id whose turn in this tick's skill pass has been taken.
     additional_turn_floor: i64,
     unapplied_running_skills: usize,
@@ -672,6 +675,7 @@ pub struct RaceSolver {
     base_accel: [f64; 6],
 
 
+    pub(crate) tracked_band_rank: Cell<usize>,
     pub order_band_in_200: Cell<Option<f64>>,
     pub order_band_in_400: Cell<Option<f64>>,
     pub order_band_in_500: Cell<Option<f64>>,
@@ -760,6 +764,7 @@ impl RaceSolver {
         on_skill_deactivate: Option<SkillHook>,
         gate_index: i32,
         retail_initializing: bool,
+        observe_only_skills: Vec<String>,
     ) -> RaceSolver {
         let armed_scan = !skills.iter().any(|sk| sk.effects.iter().any(|ef| matches!(ef.effect_type, SkillType::ActivateRandomGold | SkillType::ActivateRandomSkill)));
         let pending_seq: Vec<usize> = (0..skills.len()).collect();
@@ -842,6 +847,7 @@ impl RaceSolver {
             activate_total_at_tick_start: 0,
             activated_ids_previous_tick: Vec::new(),
             activated_ids_this_tick: Vec::new(),
+            observe_only_skills,
             additional_turn_floor: i64::MIN,
             unapplied_running_skills: 0,
             retiring_additional_skills: false,
@@ -956,6 +962,7 @@ impl RaceSolver {
             base_accel: [0.0; 6],
 
 
+            tracked_band_rank: Cell::new(usize::MAX),
             order_band_in_200: Cell::new(None),
             order_band_in_400: Cell::new(None),
             order_band_in_500: Cell::new(None),
@@ -2161,7 +2168,7 @@ impl RaceSolver {
                 let sk = &self.pending_skills[j];
                 let (sid, perspective, rarity, effects, green, cooldown, cooldown_key) =
                     (sk.skill_id.clone(), sk.perspective, sk.rarity, sk.effects.clone(), sk.has_green_tag, sk.cooldown, sk.cooldown_key.clone());
-                let is_special = sid == "asitame" || sid == "staminasyoubu";
+                let is_special = sid == "asitame" || sid == "staminasyoubu" || self.is_observe_only(&sid);
                 self.activate_skill(&sid, perspective, rarity, &effects, green, self.pending_skills[j].detail_index, field);
                 self.cooldown_generation += 1;
                 if cooldown <= 0.0 {
@@ -2342,7 +2349,7 @@ impl RaceSolver {
                     (skill_id.clone(), self.pending_skills[i].detail_index, cooldown));
             } else { self.start_skill_cooldown(cooldown_key,cooldown); }
         }
-        skill_id != "asitame" && skill_id != "staminasyoubu"
+        skill_id != "asitame" && skill_id != "staminasyoubu" && !self.is_observe_only(&skill_id)
     }
 
     /// v7: ReleaseConservePower fires on the tick the last spurt starts (official kind-6
@@ -2451,6 +2458,10 @@ impl RaceSolver {
         }
     }
 
+    pub(crate) fn is_observe_only(&self, skill_id: &str) -> bool {
+        self.observe_only_skills.iter().any(|id| id == skill_id)
+    }
+
     pub(crate) fn is_debuff_immune(&self) -> bool {
         self.active_aux_skills.iter().any(|s| s.effect_type == SkillType::DebuffImmunity)
     }
@@ -2469,7 +2480,8 @@ impl RaceSolver {
         let leader_gap = if duration_override.is_none() {
             field.zip(self.field_index).map(|(f, i)| f.distance_to_leader(i, self.pos))
         } else {None};
-        if !follow_up && perspective == Perspective::Self_ && skill_id.parse::<u32>().is_ok() { self.additional_skill_event(2, Some(skill_id), field); }
+        let observe_only = !self.observe_only_skills.is_empty() && self.is_observe_only(skill_id);
+        if !follow_up && !observe_only && perspective == Perspective::Self_ && skill_id.parse::<u32>().is_ok() { self.additional_skill_event(2, Some(skill_id), field); }
         let mut runtime_duration: f64 = 0.0;
         let mut delayed = Vec::new();
         for ability_index in effect_order {
@@ -2512,7 +2524,7 @@ impl RaceSolver {
                 self.conserve_release_duration()
             } else { scaled_duration };
             runtime_duration = runtime_duration.max(scaled_duration);
-            if !follow_up && perspective == Perspective::Self_ {
+            if !follow_up && !observe_only && perspective == Perspective::Self_ {
                 let null = matches!(ef.effect_type, SkillType::Noop | SkillType::Runaway);
                 let kind = if null {0} else {ef.effect_type as i32};
                 let value = if null {0.0} else {modifier};
@@ -2659,7 +2671,7 @@ impl RaceSolver {
                 timer, delayed, extend_on_overtake, extensions: 0, unapplied: 0 });
         }
         // Synthetic charge/stamina effects are not learned skill activations.
-        if perspective == Perspective::Self_ && !matches!(skill_id, "asitame" | "staminasyoubu") {
+        if perspective == Perspective::Self_ && !observe_only && !matches!(skill_id, "asitame" | "staminasyoubu") {
             self.activate_count[self.phase as usize] += 1;
             self.activated_ids_this_tick.push(skill_id.parse::<i64>().unwrap_or(i64::MAX));
             if self.pos >= self.course.distance / 2.0 {
@@ -3273,7 +3285,7 @@ mod movement_tests {
             surface_aptitude: Aptitude::A, strategy_aptitude: Aptitude::A, raw_stamina: 1000.0, raw_power: 1000.0,
         };
         let hp = HpPolicy::Game(GameHpState::new(course, 1, Rule30CARng::new(2, 0)));
-        let mut s = RaceSolver::new(horse, course, Rule30CARng::new(1, 0), vec![], hp, None, None, None, 0, false);
+        let mut s = RaceSolver::new(horse, course, Rule30CARng::new(1, 0), vec![], hp, None, None, None, 0, false, Vec::new());
         s.pos = pos;
         s.lane = lane;
         s.lane_target = lane;

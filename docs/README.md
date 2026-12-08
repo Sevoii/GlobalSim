@@ -24,6 +24,7 @@ physics, movement, stamina, skills and simulation order.
 | [Interface](INTERFACE.md) | JSON requests, seeds and result fields |
 | [In-process API](IN-PROCESS.md) | Prepared Rust, C and Python integration |
 | [Binary replay](BINARY-REPLAY.md) | Lossless binary replay protocol |
+| [Proc estimates](PROC-ESTIMATES.md) | Monte Carlo race statistics, with optional skill and condition proc chances (Rust, Python, wasm, JS) |
 | [Architecture](ARCHITECTURE.md) | Data preparation, execution order and independent seed state |
 | [Source index](SOURCE-INDEX.md) | Production modules, tools and data |
 

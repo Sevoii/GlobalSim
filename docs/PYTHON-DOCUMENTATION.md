@@ -116,6 +116,14 @@ Returned packets and replay views own their Python storage and remain valid
 after subsequent runs or closing the handle. Native panics and allocation failures
 can terminate the host process; the worker interface provides process isolation.
 
+## Skill proc estimates
+
+`estimate_procs(race, probes=(), samples=..., threads=...)` runs the race over
+many seeds and reports every runner's statistics (`report.results`: win and
+place rates, mean/std/min/max of each result field), plus how often each
+probed skill or condition expression fires. See
+[PROC-ESTIMATES.md](PROC-ESTIMATES.md).
+
 ## `Replay`
 
 | Member | Meaning |

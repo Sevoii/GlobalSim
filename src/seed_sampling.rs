@@ -115,6 +115,13 @@ impl SetupCache {
         let seed = request.get("seed").and_then(Value::as_i64)?;
         self.race(request, eager)?.run_value(seed, capture_frames).ok()
     }
+
+    /// Every entry comes from the same setup by construction. Validate and
+    /// compare the setup once even when it carries a large custom skill table.
+    pub fn batch(&mut self, request: &Value, seeds: &[Value]) -> Option<&mut PreparedRace> {
+        let first_valid = seeds.iter().find(|seed| seed.as_i64().is_some())?;
+        self.race(&with_seed(request, first_valid), true)
+    }
 }
 
 /// One reply as the worker writes it: a JSON line or a binary packet.
@@ -201,10 +208,12 @@ fn serve(jobs: mpsc::Receiver<(Arc<Job>, mpsc::Sender<Reply>)>) {
     let mut setups = SetupCache::default();
     let mut metadata = String::new();
     for (job, replies) in jobs {
+        let mut race = setups.batch(&job.request, &job.seeds);
         loop {
             let index = job.next.fetch_add(1, Ordering::Relaxed);
             let Some(seed) = job.seeds.get(index) else { break };
-            let reply = setups.reply(&with_seed(&job.request, seed), true, job.capture_frames)
+            let reply = seed.as_i64().zip(race.as_deref_mut())
+                .and_then(|(seed, race)| race.run_value(seed, job.capture_frames).ok())
                 .map(|mut reply| encode(&mut reply, job.binary, &mut metadata));
             if replies.send((index, reply)).is_err() { break; }
         }

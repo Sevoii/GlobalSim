@@ -87,7 +87,10 @@ thresholds are prepared in the builder. Raw-stat conditions must not use the
 career +400 adjusted stat. Runtime random usages 8/9 use values 0/.02/.04 with
 weights 60/30/10; an amount -10000 with these usages is a random 0/2/4% cost,
 not automatically a fixed full-HP loss. Usage 14 depends on distinct activated
-green-tagged skills. See `apply_activation` for dispatch and operation order.
+green-tagged skills. Usage 2 adds 1% of the value per distinct learned skill
+(the skill itself included, proc-estimate probes excluded), up to 20 skills
+(+20%); it is prepared in the builder with the other dynamic usages. No bundled
+table uses it. See `apply_activation` for dispatch and operation order.
 
 Late-corner overtake scaling uses the phase and corner flags cached before
 movement. A pass recorded after movement therefore belongs to the state at

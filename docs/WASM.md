@@ -46,6 +46,7 @@ race.free();
 | `runJson(seed)` | Complete JSON reply for one seed. |
 | `runResults(seed)` | Reply without replay frames or frame metadata. |
 | `runBinary(seed)` | Lossless binary replay packet. |
+| `estimateProcs(request, query)` | Race statistics and skill proc estimates as JSON text; see [PROC-ESTIMATES.md](PROC-ESTIMATES.md). |
 | `registerCourseGeometry(id, json)` | Registers one course's captured geometry (`external-geometry` builds). |
 
 Seeds are JS numbers and must be safe integers. Retail-initialized requests

@@ -419,7 +419,6 @@ fn band_track(cell: &std::cell::Cell<Option<f64>>, t: f64, in_band: bool) {
     // once latches the condition false for the rest of the race (NaN marks a broken run).
     // Keep Pushing Ahead (order_rate_in20_continue) never fired for a runner that was 4th-7th at
     // 5.3-7.5 s and 1st-2nd afterwards (v25-prospective case 7); reset-and-rearm fired it at 50 s.
-    if t < 5.0 { return; }
     match cell.get() {
         Some(s) if s.is_nan() => {}
         _ if !in_band => cell.set(Some(f64::NAN)),
@@ -435,6 +434,10 @@ fn continuous_band_check(cell: &std::cell::Cell<Option<f64>>, t: f64, in_band: b
 
 pub(crate) fn track_order_bands(s: &RaceSolver, rank: usize, thresholds: &[f64; 5]) {
     let t = s.accumulatetime.get();
+    if t < 5.0 || s.tracked_band_rank.get() == rank { return; }
+    // Each band records its first in-band time or permanently latches false.
+    // After that update, the same rank gives the same state on later ticks.
+    s.tracked_band_rank.set(rank);
     let rank = rank as f64;
     band_track(&s.order_band_in_200, t, rank <= thresholds[0]);
     band_track(&s.order_band_in_400, t, rank <= thresholds[1]);

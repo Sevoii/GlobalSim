@@ -40,7 +40,15 @@ impl PythonRace {
     }
 }
 
+/// Estimate skill proc chances (see docs/PROC-ESTIMATES.md). Both arguments
+/// and the result are JSON text. The simulations run without the GIL.
+#[pyfunction]
+fn estimate_procs(py: Python<'_>, request: &str, query: &str) -> PyResult<String> {
+    py.allow_threads(|| crate::estimate_procs(request, query)).map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<PythonRace>()
+    module.add_class::<PythonRace>()?;
+    module.add_function(wrap_pyfunction!(estimate_procs, module)?)
 }

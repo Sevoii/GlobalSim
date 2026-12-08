@@ -104,12 +104,27 @@ impl RushingState {
         }
     }
 
-    /// Preserve the section lottery as a section comparison. Multiplying its
-    /// boundary into metres changes which tick wins at float32 rounding edges.
+    /// Resolve the section lottery to the first float32 position whose
+    /// rounded quotient reaches the section.
     pub fn new_at_section(parameters: RushingParameters, style: usize,
                           course_distance: f32, section: Option<i32>) -> Self {
         let mut state = Self::new(parameters, style, f32::INFINITY);
-        state.start_section = section.map(|index| (course_distance / 24., index - 1));
+        if let Some(index) = section {
+            let section = index - 1;
+            let length = course_distance / 24.;
+            let mut boundary = length * section as f32;
+            if section > 0 && length > 0. && boundary.is_finite() {
+                while boundary / length < section as f32 {
+                    boundary = boundary.next_up();
+                }
+                while boundary.next_down() / length >= section as f32 {
+                    boundary = boundary.next_down();
+                }
+                state.start_distance = boundary;
+            } else {
+                state.start_section = Some((length, section));
+            }
+        }
         state
     }
 
@@ -160,11 +175,14 @@ impl RushingState {
     /// +1 starts, -1 ends. The starting tick never decrements either clock.
     pub fn step(&mut self, distance: f32, dt: f32, rng: &mut impl RandomSource) -> i32 {
         if !self.active {
+            if self.used {
+                return 0;
+            }
             let before_start = match self.start_section {
                 Some((length, section)) => distance / length < section as f32,
                 None => distance < self.start_distance,
             };
-            if self.used || before_start {
+            if before_start {
                 return 0;
             }
             self.active = true;

@@ -64,6 +64,15 @@ impl PreparedRace {
     }
 }
 
+/// Estimate skill proc chances over many seeds (see docs/PROC-ESTIMATES.md).
+/// `request` is a race request and `query` holds the probes and seeds, both as
+/// JSON text; returns the report as JSON text. Runs on the calling thread, so
+/// split large seed ranges across Web Workers and merge their counts.
+#[wasm_bindgen(js_name = estimateProcs)]
+pub fn estimate_procs(request: &str, query: &str) -> Result<String, JsError> {
+    crate::estimate_procs(request, query).map_err(error)
+}
+
 /// Register `data/course_geometry/<courseId>.json` (its exact text) before
 /// preparing a race that uses world geometry on that course.
 #[cfg(feature = "external-geometry")]

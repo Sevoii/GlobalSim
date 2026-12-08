@@ -104,6 +104,7 @@ The behavior, validation and messages are the same, with JavaScript conventions:
 | `setGeometrySource(urlOrFn)` | Where to fetch `<courseId>.json` from; defaults to the package's copy. |
 | `registerCourseGeometry(id, json)` / `await loadCourseGeometry(id)` / `await ensureGeometry(request)` | Manual geometry control. |
 | `decode(packet)` | Validates and decodes a binary packet. |
+| `await estimateProcs(request, query)` | Every runner's race statistics over many seeds, plus optional skill and condition proc chances; see [PROC-ESTIMATES.md](PROC-ESTIMATES.md). |
 
 `Replay` has `metadata`, `count`, `horseCount`, `width` (values per frame),
 `stride` (bytes per frame), and `frames`: a `Float64Array` of

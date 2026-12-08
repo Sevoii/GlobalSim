@@ -1,7 +1,9 @@
 /** Load the engine and run prepared races (python/globalsim/prepared.py). */
-import initWasm, { PreparedRace as NativeRace, registerCourseGeometry as registerNative } from './wasm/globalsim.js';
+import initWasm, {
+  PreparedRace as NativeRace, estimateProcs as estimateNative, registerCourseGeometry as registerNative,
+} from './wasm/globalsim.js';
 import { COURSES } from './catalog.js';
-import type { RaceRequest, RaceResult } from './models.js';
+import type { ProcQuery, ProcReport, RaceRequest, RaceResult } from './models.js';
 import { decode, type Replay } from './replay.js';
 
 /** Where to load the engine from: a URL, a fetch Response, the module bytes, or a compiled module. */
@@ -237,4 +239,20 @@ export class PreparedRace {
 export interface PreparedRace { [Symbol.dispose]?(): void }
 if (typeof Symbol.dispose === 'symbol') {
   PreparedRace.prototype[Symbol.dispose] = function (this: PreparedRace) { this.close(); };
+}
+
+/**
+ * Estimate skill proc chances over many seeds (docs/PROC-ESTIMATES.md). Loads
+ * the engine and course geometry as needed. Runs on the calling thread: for
+ * large seed ranges, call it in several workers with disjoint `seeds` and add
+ * up `activatedSeeds` and `samples`.
+ */
+export async function estimateProcs(request: RequestInput, query: ProcQuery): Promise<ProcReport> {
+  await init();
+  await ensureGeometry(request);
+  const json = prepared(request);
+  if (query.seeds !== undefined && !query.seeds.every(Number.isSafeInteger)) {
+    throw new RangeError('Each seed must be a safe integer');
+  }
+  return JSON.parse(guard(() => estimateNative(json, JSON.stringify(query)))) as ProcReport;
 }

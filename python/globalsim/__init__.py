@@ -17,9 +17,13 @@ from .courses import ChampionsMeeting, Track
 from .race import (Course, DistanceCategory, Grade, Ground, Layout, RaceBuilder, RacePreset,
                    Season, Surface, Time, Turn, Weather)
 from .replay_protocol import FIELDS, Replay, decode, read_reply, read_wire
+from .procs import (ActivationStats, EffectType, ProcEstimate, ProcProbe, ProcReport, SkillEffect,
+                    ValueUsage, estimate_procs)
 
 __all__ = ["PreparedRace", "NativeRace", "CGlobalSim", "CHandle", "RaceRequest", "Runner", "RaceFrame", "RunnerFrame",
            "Replay", "FIELDS", "decode", "read_reply", "read_wire",
            "Aptitude", "Strategy", "UmaBuilder", "Skill", "Uma",
            "ChampionsMeeting", "Track", "Course", "DistanceCategory", "Grade", "Ground", "Layout",
-           "RaceBuilder", "RacePreset", "Season", "Surface", "Time", "Turn", "Weather"]
+           "RaceBuilder", "RacePreset", "Season", "Surface", "Time", "Turn", "Weather",
+           "ProcProbe", "ProcEstimate", "ProcReport", "ActivationStats", "EffectType", "SkillEffect",
+           "ValueUsage", "estimate_procs"]
