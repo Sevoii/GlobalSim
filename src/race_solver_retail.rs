@@ -245,6 +245,46 @@ mod tests {
         }
     }
     #[test]
+    fn lockstep_field_ticks_match_independent_nine_runner_fields() {
+        let fixture = crate::json::parse(include_str!("../tests/fixtures/retail_field_port.json")).unwrap();
+        let trace = &fixture.get_array("races").unwrap()[2];
+        let horses = trace.get_array("horses").unwrap();
+        let course = course();
+        let make_field = |seed| {
+            let config = config(seed);
+            RaceField::new((0..9).map(|i| solver(&horses[i % horses.len()], course, config.clone())).collect())
+        };
+        let seeds = [1, 24, 103, 1];
+        let independent: Vec<_> = seeds.iter().map(|&seed| make_field(seed)).collect();
+        let batch = crate::lockstep::FieldBatch::new(seeds.iter().map(|&seed| make_field(seed)).collect());
+        let indices: Vec<_> = (0..9).collect();
+        let dt = fixture.get_f64("dt").unwrap();
+        let snapshot = |field: &RaceField| {
+            let mut values = Vec::new();
+            for (i, cell) in field.solvers.iter().enumerate() {
+                let s = cell.borrow();
+                values.extend([s.pos.to_bits(), s.lane.to_bits(), s.current_speed.to_bits(),
+                    s.target_speed.to_bits(), s.hp.hp_value().unwrap().to_bits(),
+                    s.accumulatetime.get().to_bits(), field.order_of(i) as u64,
+                    s.rushing_mode as u64, s.compete_fight_count as u64,
+                    s.retail.as_ref().unwrap().config.random.borrow().draw_count as u64]);
+            }
+            values
+        };
+        // One lane is paused and resumed, exercising independent progress.
+        for tick in 0..300 {
+            let active = [true, tick % 3 != 0, true, true];
+            for (field, &enabled) in independent.iter().zip(&active) {
+                if enabled { field.step_all(dt, &indices); }
+            }
+            batch.step(dt, &active);
+            for (lane, (expected, actual)) in independent.iter().zip(batch.fields()).enumerate() {
+                assert_eq!(snapshot(actual), snapshot(expected), "tick {tick} lane {lane}");
+            }
+        }
+    }
+
+    #[test]
     fn movement_roster_stays_live_across_ordered_steps_and_callbacks() {
         let fixture = crate::json::parse(include_str!("../tests/fixtures/retail_field_port.json")).unwrap();
         let trace = &fixture.get_array("races").unwrap()[2];

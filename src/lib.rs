@@ -27,6 +27,8 @@ mod geometry_registry;
 pub use geometry_registry::register_course_geometry;
 pub use replay_frames::ReplayFrames;
 mod race_field;
+#[cfg(any(test, feature = "experimental-lockstep"))]
+mod lockstep;
 mod race_parameters;
 mod race_solver;
 mod lane_selection;
@@ -223,6 +225,7 @@ fn skill_id_and_level(v: &Value) -> Result<(String, i32, bool), String> {
     }
 }
 
+#[derive(Clone)]
 struct HorseInputSpec {
     speed: f64,
     stamina: f64,
@@ -241,6 +244,7 @@ struct HorseInputSpec {
     team_id: i64, chara_id: i64, fans: f64, wins: f64,
 }
 
+#[derive(Clone)]
 struct RaceSpec {
     trace_conserve_power: bool,
     experimental_later_stamina_mechanics: bool,
@@ -599,12 +603,35 @@ fn is_usable(
     ok
 }
 
-fn run_race(spec: &RaceSpec, conditions: &'static BTreeMap<String, activation_conditions::Condition>,
-            retail: Option<&retail_initialization::Initialization>, retail_sections:bool,
-            retail_runtime:bool, world_geometry:Option<Rc<retail_geometry::CourseGeometry>>,
-            startup_pass:bool, retain_all_frames:bool, capture_frames:bool,
-            replay_worker: Option<&mut replay_worker::ReplayWorker>,
-            prepared_roster: &mut Option<PreparedRoster>) -> Result<Value, String> {
+
+struct RaceRun<'a> {
+    spec: &'a RaceSpec,
+    retail: Option<&'a retail_initialization::Initialization>,
+    course: &'static CourseData,
+    dt: f64, retail_runtime: bool, retain_all_frames: bool, capture_frames: bool,
+    field: RaceField, n: usize,
+    skill_events: Rc<RefCell<Vec<Value>>>,
+    conserve_power_events: Rc<RefCell<Vec<Value>>>,
+    startup_repeats: Rc<RefCell<BTreeSet<usize>>>,
+    pending_skills: Rc<RefCell<BTreeMap<(usize, i64), (f64, bool, f64, usize)>>>,
+    parameter_orders: Vec<Vec<usize>>,
+    rushing_scores: Vec<stadium_score::RushingScore>,
+    positioning_scores: Vec<stadium_score::PositioningScore>,
+    style_leaders: stadium_score::StyleLeaders,
+    finished: Vec<Option<f64>>, finished_step: Vec<Option<f64>>,
+    frames: replay_worker::FrameCollector<'a>,
+    competition_events: Vec<Value>, duel_counts: Vec<i32>, spot_started: Vec<bool>,
+    player_last_spurt_t: Option<f64>, t: f64,
+    all_indices: Vec<usize>, active: Vec<usize>, prev_pos: Vec<f64>, ranks: Vec<usize>,
+}
+
+impl<'a> RaceRun<'a> {
+    fn start(spec: &'a RaceSpec, conditions: &'static BTreeMap<String, activation_conditions::Condition>,
+        retail: Option<&'a retail_initialization::Initialization>, retail_sections: bool,
+        retail_runtime: bool, world_geometry: Option<Rc<retail_geometry::CourseGeometry>>,
+        startup_pass: bool, retain_all_frames: bool, capture_frames: bool,
+        replay_worker: Option<&'a mut replay_worker::ReplayWorker>,
+        prepared_roster: &mut Option<PreparedRoster>) -> Result<Self, String> {
     let course = course_data::get_course(spec.course_id);
     let dt=if retail_runtime {0.0666_f32 as f64} else {DT};
 
@@ -881,11 +908,29 @@ fn run_race(spec: &RaceSpec, conditions: &'static BTreeMap<String, activation_co
     let mut prev_pos = vec![0.0; n];
     let mut ranks = Vec::with_capacity(n);
 
-    while finished.iter().any(|f| f.is_none()) && t < MAX_RACE_SECONDS {
+    Ok(Self { spec, retail, course, dt, retail_runtime, retain_all_frames, capture_frames,
+        field, n, skill_events, conserve_power_events, startup_repeats, pending_skills,
+        parameter_orders, rushing_scores, positioning_scores, style_leaders, finished,
+        finished_step, frames, competition_events, duel_counts, spot_started,
+        player_last_spurt_t, t, all_indices, active, prev_pos, ranks })
+    }
+
+    fn running(&self) -> bool {
+        self.finished.iter().any(|f| f.is_none()) && self.t < MAX_RACE_SECONDS
+    }
+
+    fn step(&mut self) -> Result<(), String> {
+        let Self { spec, course, dt, retail_runtime, capture_frames, field, n,
+            rushing_scores, positioning_scores, style_leaders, finished, finished_step,
+            frames, competition_events, duel_counts, spot_started, player_last_spurt_t,
+            t: stored_t, all_indices, active, prev_pos, ranks, .. } = self;
+        let (spec, course, dt, retail_runtime, capture_frames, n) =
+            (*spec, *course, *dt, *retail_runtime, *capture_frames, *n);
+        let mut t = *stored_t;
         active.clear();
         active.extend((0..n).filter(|&i| finished[i].is_none()));
-        for &i in &active { prev_pos[i] = field.solvers[i].borrow().pos; }
-        let visited = if retail_runtime { &all_indices } else { &active };
+        for &i in active.iter() { prev_pos[i] = field.solvers[i].borrow().pos; }
+        let visited = if retail_runtime { &*all_indices } else { &*active };
         // Score observers see the cached ranks before CalcHorseOrder, and
         // the newly committed phase from each horse's Update.
         ranks.clear();
@@ -908,7 +953,7 @@ fn run_race(spec: &RaceSpec, conditions: &'static BTreeMap<String, activation_co
                 ]));
             }
         } else {
-            for &i in &active {
+            for &i in active.iter() {
                 if field.solvers[i].borrow().spot_struggle_started && !spot_started[i] {
                     competition_events.push(json::obj(vec![
                         ("t", json::num(t + dt)), ("type", json::num(4.0)),
@@ -930,9 +975,9 @@ fn run_race(spec: &RaceSpec, conditions: &'static BTreeMap<String, activation_co
             }
         }
         if player_last_spurt_t.is_none() && n > 0 && field.solvers[spec.player_horse_index].borrow().is_last_spurt {
-            player_last_spurt_t = Some(t + dt);
+            *player_last_spurt_t = Some(t + dt);
         }
-        for &i in &active {
+        for &i in active.iter() {
             let pos = field.solvers[i].borrow().pos;
             if if retail_runtime {pos > course.distance} else {pos >= course.distance} {
                 if retail_runtime {
@@ -970,8 +1015,17 @@ fn run_race(spec: &RaceSpec, conditions: &'static BTreeMap<String, activation_co
                  if retail_runtime || finished[i].is_none() { s.rushing_mode as f64 } else { 0.0 },
                  blocker as f64]
             })?; }
+        *stored_t = t;
+        Ok(())
     }
 
+    fn finish(self) -> Result<Value, String> {
+        let Self { spec, retail, course: _, dt: _, retail_runtime, retain_all_frames, capture_frames,
+            field, n, skill_events, conserve_power_events, startup_repeats, pending_skills,
+            parameter_orders, rushing_scores, positioning_scores, style_leaders: _,
+            mut finished, mut finished_step, frames, competition_events, duel_counts: _,
+            spot_started: _, mut player_last_spurt_t, t, all_indices: _, active: _,
+            prev_pos: _, ranks: _ } = self;
     for i in 0..n {
         if finished[i].is_none() {
             finished[i] = Some(t);
@@ -1159,6 +1213,20 @@ fn run_race(spec: &RaceSpec, conditions: &'static BTreeMap<String, activation_co
             Ok(result)
         }
     }
+
+    }
+}
+
+fn run_race(spec: &RaceSpec, conditions: &'static BTreeMap<String, activation_conditions::Condition>,
+            retail: Option<&retail_initialization::Initialization>, retail_sections:bool,
+            retail_runtime:bool, world_geometry:Option<Rc<retail_geometry::CourseGeometry>>,
+            startup_pass:bool, retain_all_frames:bool, capture_frames:bool,
+            replay_worker: Option<&mut replay_worker::ReplayWorker>,
+            prepared_roster: &mut Option<PreparedRoster>) -> Result<Value, String> {
+    let mut race = RaceRun::start(spec, conditions, retail, retail_sections, retail_runtime,
+        world_geometry, startup_pass, retain_all_frames, capture_frames, replay_worker, prepared_roster)?;
+    while race.running() { race.step()?; }
+    race.finish()
 }
 
 // Frame cadence -- MUST stay identical to race_simulator.py's

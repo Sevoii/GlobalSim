@@ -114,6 +114,45 @@ impl PreparedRace {
         self.run_value(seed, true).map(|value| Simulation { value })
     }
 
+    /// Experimental single-thread lockstep. Each seed owns its full race
+    /// state; this scalar pilot does not yet vectorize tick phases.
+    #[cfg(feature = "experimental-lockstep")]
+    pub fn run_lockstep(&mut self, seeds: &[i64]) -> Result<Vec<Simulation>, String> {
+        let specs: Vec<_> = seeds.iter().map(|&seed| {
+            let mut spec = self.spec.clone();
+            spec.seed = seed;
+            spec
+        }).collect();
+        let initialization: Vec<_> = seeds.iter().map(|&seed| {
+            self.initialization.as_ref().map(|plan| {
+                let seed = i32::try_from(seed).map_err(|_| "Retail seed must be a signed 32-bit integer".to_string())?;
+                plan.initialize(seed)
+            }).transpose()
+        }).collect::<Result<_, String>>()?;
+        let mut values = race_solver_builder::with_skills(self.skills.clone(), || {
+            let mut races = Vec::with_capacity(seeds.len());
+            for (spec, init) in specs.iter().zip(&initialization) {
+                races.push(RaceRun::start(spec, conditions(), init.as_ref(), self.retail_sections,
+                    self.retail_runtime, self.world_geometry.clone(), self.startup_pass,
+                    self.retain_all_frames, true, None, &mut self.roster)?);
+            }
+            while races.iter().any(RaceRun::running) {
+                for race in &mut races {
+                    if race.running() { race.step()?; }
+                }
+            }
+            races.into_iter().map(RaceRun::finish).collect::<Result<Vec<_>, String>>()
+        })?;
+        for (value, init) in values.iter_mut().zip(&initialization) {
+            if let Value::Object(map) = &mut *value {
+                map.insert("experimentalRetailInitialization".into(), Value::Bool(init.is_some()));
+                if let Some(signature) = &self.signature { map.insert("dataSignature".into(), signature.clone()); }
+            }
+            if let Some(perm) = &self.gate_perm { restore_request_order(value, perm); }
+        }
+        Ok(values.into_iter().map(|value| Simulation { value }).collect())
+    }
+
     /// `run` as the worker's reply value. Without `capture_frames` the reply
     /// carries no replay frames or frame metadata; every other key is unchanged.
     pub(crate) fn run_value(&mut self, seed: i64, capture_frames: bool) -> Result<Value, String> {
@@ -132,6 +171,24 @@ impl PreparedRace {
         }
         if let Some(perm) = &self.gate_perm { restore_request_order(&mut value, perm); }
         Ok(value)
+    }
+}
+
+#[cfg(all(test, feature = "experimental-lockstep"))]
+mod lockstep_tests {
+    use super::*;
+
+    #[test]
+    fn prepared_lockstep_matches_full_replays() {
+        let request = include_str!("../examples/v77-race.jsonl").trim();
+        let seeds = [1, 24, 103, 1];
+        let mut scalar = PreparedRace::new(request).unwrap();
+        let expected: Vec<_> = seeds.iter().map(|&seed| scalar.run(seed).unwrap().value).collect();
+        let mut lockstep = PreparedRace::new(request).unwrap();
+        let actual = lockstep.run_lockstep(&seeds).unwrap();
+        for (i, (expected, actual)) in expected.iter().zip(actual.iter()).enumerate() {
+            assert!(expected.bitwise_eq(&actual.value), "full replay differs at seed index {i}");
+        }
     }
 }
 

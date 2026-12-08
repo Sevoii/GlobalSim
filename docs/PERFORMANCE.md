@@ -22,6 +22,17 @@ python tools/benchmark_seed_batch.py path/to/baseline-worker.exe path/to/candida
 python tools/benchmark_seed_batch.py path/to/baseline-worker.exe path/to/candidate-worker.exe examples/v77-race.jsonl --mode full --count 60 --pairs 1 --project-50k
 ```
 
+For one measured 50,000-seed results-only comparison, run:
+
+```sh
+python tools/benchmark_seed_batch.py path/to/baseline-worker.exe path/to/candidate-worker.exe examples/v77-race.jsonl --mode results --count 50000 --seed 20261208 --single-pass --report target/perf/actual-50000-results.json
+```
+
+`--single-pass` runs one non-balanced pair, baseline first and candidate
+second, after warmup; it checks the ordered reply sequence hash. The measured
+result is in the [performance report](PERFORMANCE-REPORT.md). The full-replay
+50,000-race values below remain projections.
+
 One warmed, balanced AB/BA block on one thread compared the original release
 baseline with the current machine-specific PGO candidate. Exact reply sequence
 hashes matched. The median results-only batch of 240 seeds went from

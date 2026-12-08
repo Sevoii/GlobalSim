@@ -64,7 +64,10 @@ def main():
     parser.add_argument('--mode', choices=('results', 'full'), default='results')
     parser.add_argument('--count', type=positive, help='distinct seeds per batch (default: 120 results, 30 full)')
     parser.add_argument('--seed', type=int, default=20261208, help='seed generator seed')
-    parser.add_argument('--pairs', type=positive, default=1, help='AB/BA blocks (default: 1)')
+    design = parser.add_mutually_exclusive_group()
+    design.add_argument('--pairs', type=positive, default=1, help='AB/BA blocks (default: 1)')
+    design.add_argument('--single-pass', action='store_true',
+                        help='one non-balanced pair: baseline first, candidate second')
     parser.add_argument('--project-50k', action='store_true', help='show linear projections, not measured 50k times')
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
@@ -92,16 +95,17 @@ def main():
                        for name in ('baseline', 'candidate')]
         if warm_hashes[0] != warm_hashes[1]:
             raise ValueError('warmup replies differ')
-        for _ in range(args.pairs):
-            for order in (('baseline', 'candidate'), ('candidate', 'baseline')):
-                hashes_this_pair = {}
-                for name in order:
-                    duration, sequence = run_batch(workers[name], batch, count, args.mode == 'full')
-                    samples[name].append(duration)
-                    hashes_this_pair[name] = sequence
-                if hashes_this_pair['baseline'] != hashes_this_pair['candidate']:
-                    raise ValueError(f'reply sequence differs: {hashes_this_pair}')
-                sequence_hashes.append(hashes_this_pair['baseline'])
+        orders = ([('baseline', 'candidate')] if args.single_pass else
+                  [('baseline', 'candidate'), ('candidate', 'baseline')] * args.pairs)
+        for order in orders:
+            hashes_this_pair = {}
+            for name in order:
+                duration, sequence = run_batch(workers[name], batch, count, args.mode == 'full')
+                samples[name].append(duration)
+                hashes_this_pair[name] = sequence
+            if hashes_this_pair['baseline'] != hashes_this_pair['candidate']:
+                raise ValueError(f'reply sequence differs: {hashes_this_pair}')
+            sequence_hashes.append(hashes_this_pair['baseline'])
         if len(set(sequence_hashes)) != 1:
             raise ValueError('reply sequence changed between trials')
     finally:
@@ -118,10 +122,12 @@ def main():
     ratios = [candidate / baseline for baseline, candidate in zip(samples['baseline'], samples['candidate'])]
     report = {'scope': 'single-thread persistent worker; request, setup, simulation, encoding, transfer, caller validation and hashing included; serialization, startup and warmup excluded',
               'mode': args.mode, 'seed_generator': args.seed, 'seeds_per_batch': count,
-              'balanced_blocks': args.pairs, 'request_sha256': sha256(batch),
+              'balanced_blocks': 0 if args.single_pass else args.pairs, 'request_sha256': sha256(batch),
               'binary_sha256': hashes, 'reply_sequence_sha256': sequence_hashes[0],
               'batch_ms': samples, 'candidate_over_baseline': ratios,
               'median_candidate_over_baseline': statistics.median(ratios)}
+    if args.single_pass:
+        report['design'] = 'single pass, non-balanced: baseline first, candidate second'
     if args.project_50k:
         report['projected_50000_seconds_not_measured'] = {
             name: statistics.median(values) / 1000 * 50000 / count

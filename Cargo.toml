@@ -48,6 +48,8 @@ experimental-pacemaker-staging = []
 experimental-spot-entry-floor = []
 # Opt-in numerical compatibility with captured third-party pacing lotteries.
 experimental-pacing-log = []
+# Internal field-tick lockstep pilot; not connected to the worker or prepared API.
+experimental-lockstep = []
 
 [dependencies]
 pyo3 = { version = "0.23", optional = true, features = ["extension-module", "abi3-py39"] }
